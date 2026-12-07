@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Grand Line Cup · One Piece Tournament Desk</title>
+  <meta name="description" content="Run a One Piece Card Game tournament the way Bandai does: register players, random Round 1, Swiss pairings, and lock standings when one player is undefeated." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Pirata+One&family=Oswald:wght@400;500;600;700&family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/styles.css" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><circle cx='32' cy='32' r='30' fill='%230a0e1a'/><path fill='%23e2b93b' d='M10 28c8-10 36-10 44 0-4-12-40-12-44 0z'/><ellipse cx='32' cy='30' rx='9' ry='8' fill='%23c81e3a'/><circle cx='32' cy='30' r='3.5' fill='%230a0e1a'/></svg>" />
+</head>
+<body>
+  <div class="waves" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <div class="brand">
+      <svg class="hat" viewBox="0 0 64 64" aria-hidden="true">
+        <path fill="#e2b93b" d="M6 30c10-14 42-14 52 0-6-16-46-16-52 0z"/>
+        <ellipse cx="32" cy="33" rx="11" ry="10" fill="#c81e3a"/>
+        <circle cx="32" cy="33" r="4" fill="#0a0e1a"/>
+      </svg>
+      <div>
+        <p class="brand-kicker">Bandai-style organized play</p>
+        <h1>Grand Line Cup</h1>
+      </div>
+    </div>
+    <div class="topbar-meta" id="topbarMeta"></div>
+  </header>
+
+  <main id="app"></main>
+
+  <footer class="site-foot">
+    <p>Swiss pairings · 3 / 1 / 0 points · OMW% tiebreakers · event ends at one undefeated</p>
+  </footer>
+
+  <script src="js/app.js"></script>
+</body>
+</html>
