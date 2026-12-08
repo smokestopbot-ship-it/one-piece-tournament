@@ -1,0 +1,18 @@
+{
+  "name": "Grand Line Cup",
+  "short_name": "Grand Line",
+  "description": "One Piece tournament desk and store credit book.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#070b16",
+  "theme_color": "#070b16",
+  "icons": [
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}
