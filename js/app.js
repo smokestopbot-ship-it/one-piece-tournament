@@ -29,11 +29,69 @@
   let creditOpenId = null;
   let refocus = null;
   let timer = { remaining: 30 * 60, running: false, handle: null };
+  const SHOP_KEY_NAME = "grand-line-cup-shop-key";
+  let shopKey = "";
+  let waiting = [];
+  let contacts = [];
+
+  let lanLink = "";
+  let bookNote = "";
+  let eventNote = "";
+  let seenRev = 0;
+  let eventChain = Promise.resolve();
+  let eventRejected = false;
+  let eventSending = false;
+  let pollStarted = false;
+  let pushChain = Promise.resolve();
+  let deskEpoch = 0;
+
+  function brand() {
+    const src = window.GRAND_LINE || {};
+    const shopUrl = String(src.shopUrl || "").trim();
+    let host = "";
+    try {
+      host = shopUrl ? new URL(shopUrl).host.replace(/^www\./, "") : "";
+    } catch {
+      host = "";
+    }
+    return {
+      shopName: String(src.shopName || "Card shop").trim() || "Card shop",
+      shopUrl,
+      host,
+      eventName: String(src.eventName || "Locals").trim() || "Locals",
+      kicker: String(src.kicker || "Organized play").trim() || "Organized play"
+    };
+  }
+
+  function eventTitle(name) {
+    const cleaned = String(name || "").trim();
+    if (!cleaned || cleaned === "Grand Line Cup") return brand().eventName;
+    return cleaned;
+  }
+
+  function qrSvg(text) {
+    if (!text || typeof qrcode !== "function") return "";
+    try {
+      const qr = qrcode(0, "M");
+      qr.addData(text);
+      qr.make();
+      return qr.createSvgTag({ cellSize: 4, margin: 16, scalable: true });
+    } catch {
+      return "";
+    }
+  }
+
+  function paintSignupQr() {
+    const url = signupLink();
+    document.querySelectorAll("[data-qr]").forEach((node) => {
+      node.innerHTML = url ? qrSvg(url) : "";
+    });
+  }
 
   function defaultEvent() {
     return {
       eventId: uid(),
-      eventName: "Grand Line Cup",
+      eventName: brand().eventName,
       phase: "setup",
       players: [],
       rounds: [],
@@ -54,11 +112,16 @@
   }
 
   function saveEvent() {
+    state.updatedAt = Date.now();
+    state.rev = seenRev;
     localStorage.setItem(EVENT_KEY, JSON.stringify(state));
+    pushEvent();
   }
 
   function saveBook() {
+    book.updatedAt = Date.now();
     localStorage.setItem(BOOK_KEY, JSON.stringify(book));
+    pushBook();
   }
 
   function save() {
@@ -75,12 +138,32 @@
     if (!Array.isArray(state.players)) state.players = [];
     if (!Array.isArray(state.rounds)) state.rounds = [];
     if (state.payout && !Array.isArray(state.payout.entryIds)) state.payout = null;
+    rebuildRecords();
+  }
+
+  function rebuildRecords() {
+    for (const p of state.players) {
+      p.wins = 0;
+      p.losses = 0;
+      p.draws = 0;
+      p.points = 0;
+      p.byes = 0;
+      p.opponents = [];
+    }
+    for (const round of state.rounds || []) {
+      for (const match of round.pairings || []) {
+        if (!playerById(match.a)) continue;
+        if (match.bye || match.result) applyMatchToPlayers(match, false);
+      }
+    }
+    recomputeOmw();
   }
 
   function normalizeBook() {
     if (!Array.isArray(book.players)) book.players = [];
     if (!Array.isArray(book.entries)) book.entries = [];
     if (!Array.isArray(book.events)) book.events = [];
+    book.updatedAt = Number(book.updatedAt) || 0;
   }
 
   function load() {
@@ -98,6 +181,7 @@
     }
     normalizeEvent();
     normalizeBook();
+    seenRev = Number(state.rev) || 0;
     let linked = false;
     for (const p of state.players) {
       if (!p.bookId) {
@@ -284,10 +368,12 @@
   function setResult(matchId, result) {
     const found = findMatch(matchId);
     if (!found || found.match.bye) return;
-    if (found.match.result) applyMatchToPlayers(found.match, true);
     found.match.result = result;
-    applyMatchToPlayers(found.match, false);
-    recomputeOmw();
+    found.match.resultAt = Date.now();
+    found.match.resultBy = "desk";
+    found.match.claims = { a: null, b: null };
+    found.match.dispute = false;
+    rebuildRecords();
     saveEvent();
     if (roundComplete(found.round) && undefeated().length === 1) {
       finishEvent(undefeated()[0].id);
@@ -354,10 +440,33 @@
     render();
   }
 
+  async function resetPhone(name) {
+    if (!shopKey) {
+      alert("Connect this desk first.");
+      return;
+    }
+    if (!confirm(`Let ${name} use a new phone?`)) return;
+    try {
+      const res = await fetch(apiUrl("/api/phone/reset"), {
+        method: "POST",
+        headers: shopHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ name })
+      });
+      if (res.status === 401) {
+        dropKey();
+        return;
+      }
+      if (!res.ok) alert("The phone was not reset. Try again.");
+    } catch {
+      alert("Can't reach the shop server.");
+    }
+  }
+
   function dropPlayer(id) {
     const p = playerById(id);
     if (!p) return;
     p.dropped = !p.dropped;
+    p.droppedAt = Date.now();
     saveEvent();
     render();
   }
@@ -453,7 +562,7 @@
     const name = state.eventName;
     const prizes = state.prizes;
     state = defaultEvent();
-    state.eventName = name || "Grand Line Cup";
+    state.eventName = eventTitle(name);
     state.prizes = {
       places: [...(prizes?.places || [])],
       perWinCents: prizes?.perWinCents || 0
@@ -710,7 +819,7 @@
 
   function importBook(data) {
     if (!data || data.version !== 1 || !data.book || !Array.isArray(data.book.players) || !Array.isArray(data.book.entries)) {
-      alert("That file isn't a Grand Line book.");
+      alert("That file isn't a credit book.");
       return;
     }
     if (!confirm("Replace the credit book and the open tournament on this device with this file?")) return;
@@ -841,17 +950,20 @@
   function renderTopbar() {
     const round = currentRound();
     const owed = outstandingCents();
-    const bits = [`<span class="chip">${escapeHtml(state.eventName)}</span>`];
+    const bits = [`<span class="chip">${escapeHtml(eventTitle(state.eventName))}</span>`];
     if (screen === "credit") {
       bits.push(`<span class="chip"><strong>${money(owed)}</strong> outstanding</span>`);
     } else {
-      bits.push(`<span class="chip"><strong>${state.players.length}</strong> pirates</span>`);
-      if (state.phase === "setup") bits.push(`<span class="chip">Swiss until 1 undefeated</span>`);
+      bits.push(`<span class="chip"><strong>${state.players.length}</strong> players</span>`);
+      if (state.phase === "setup") bits.push(`<span class="chip">Swiss until one unbeaten player</span>`);
       else if (round) {
         bits.push(`<span class="chip"><strong>${escapeHtml(round.name)}</strong></span>`);
-        bits.push(`<span class="chip"><strong>${undefeated().length}</strong> undefeated</span>`);
+        bits.push(`<span class="chip"><strong>${undefeated().length}</strong> still unbeaten</span>`);
       }
       if (state.phase === "complete") bits.push(`<span class="chip">Champion crowned</span>`);
+      if (shopKey && (eventHasWork(state) || seenRev)) {
+        bits.push(`<span class="chip">${eventNote === "offline" ? "Round waiting to send" : "Round on the server"}</span>`);
+      }
       if (owed) bits.push(`<span class="chip"><strong>${money(owed)}</strong> credit</span>`);
     }
     document.getElementById("topbarMeta").innerHTML = bits.join("");
@@ -918,17 +1030,494 @@
       <div class="actions no-print"><button type="button" id="awardCredit">Award ${money(total)}</button></div>`;
   }
 
+  function apiBase() {
+    return String(window.GRAND_LINE_API || "").replace(/\/$/, "");
+  }
+
+  function apiUrl(path) {
+    return `${apiBase()}${path}`;
+  }
+
+  function shopHeaders(extra) {
+    return { Authorization: `Bearer ${shopKey}`, ...(extra || {}) };
+  }
+
+  function dropKey() {
+    shopKey = "";
+    localStorage.removeItem(SHOP_KEY_NAME);
+    waiting = [];
+    contacts = [];
+    render();
+  }
+
+  function pushBook() {
+    if (!shopKey) return;
+    const snapshot = JSON.parse(JSON.stringify(book));
+    pushChain = pushChain.then(() => sendSnapshot(snapshot)).catch(() => {});
+  }
+
+  async function sendSnapshot(snapshot) {
+    try {
+      const res = await fetch(apiUrl("/api/book"), {
+        method: "PUT",
+        headers: shopHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify(snapshot)
+      });
+      if (res.status === 401) {
+        dropKey();
+        return;
+      }
+      if (!res.ok) throw new Error("book");
+      const saved = await res.json();
+      if ((book.updatedAt || 0) === snapshot.updatedAt) {
+        book = saved;
+        normalizeBook();
+        localStorage.setItem(BOOK_KEY, JSON.stringify(book));
+      }
+      bookNote = "saved";
+    } catch {
+      bookNote = "offline";
+    }
+    const lede = document.getElementById("logLede");
+    if (lede) lede.textContent = logLede();
+  }
+
+  async function pullBook() {
+    try {
+      const res = await fetch(apiUrl("/api/book"), { headers: shopHeaders() });
+      if (res.status === 401) {
+        dropKey();
+        return;
+      }
+      if (!res.ok) return;
+      const remote = await res.json();
+      const remoteAt = Number(remote.updatedAt) || 0;
+      const localAt = Number(book.updatedAt) || 0;
+      if (remoteAt > localAt) {
+        book = remote;
+        normalizeBook();
+        localStorage.setItem(BOOK_KEY, JSON.stringify(book));
+        bookNote = "saved";
+        return;
+      }
+      if (localAt > remoteAt && (book.entries.length || book.events.length)) pushBook();
+    } catch {
+      bookNote = "offline";
+    }
+  }
+
+  function eventHasWork(ev) {
+    if (!ev) return false;
+    return ev.phase !== "setup" || (ev.players || []).length > 0 || (ev.rounds || []).length > 0 || Boolean(ev.payout);
+  }
+
+  function eventDigest(ev) {
+    const rounds = (ev.rounds || []).map((round) => ({
+      id: round.id,
+      pairings: (round.pairings || []).map((match) => [
+        match.id,
+        match.result || "",
+        match.resultAt || 0,
+        match.resultBy || "",
+        match.dispute ? 1 : 0,
+        match.claims?.a?.result || "",
+        match.claims?.a?.at || 0,
+        match.claims?.b?.result || "",
+        match.claims?.b?.at || 0
+      ])
+    }));
+    const players = (ev.players || []).map((player) => [player.id, player.dropped ? 1 : 0]);
+    return JSON.stringify({ phase: ev.phase, eventId: ev.eventId, rounds, players });
+  }
+
+  function adoptEvent(remote, rev, draw) {
+    const viewing = roundViewId;
+    state = remote;
+    state.rev = rev;
+    seenRev = rev;
+    normalizeEvent();
+    if (!state.rounds.some((round) => round.id === viewing)) roundViewId = null;
+    localStorage.setItem(EVENT_KEY, JSON.stringify(state));
+    eventNote = "saved";
+    if (state.phase === "swiss" && roundComplete(currentRound()) && undefeated().length === 1) {
+      finishEvent(undefeated()[0].id);
+      return;
+    }
+    if (draw) render();
+    else renderTopbar();
+  }
+
+  function pushEvent() {
+    if (!shopKey) return;
+    eventRejected = false;
+    eventChain = eventChain.then(() => sendEvent()).catch(() => {
+      eventNote = "offline";
+      renderTopbar();
+    });
+  }
+
+  async function sendEvent() {
+    const stamp = state.updatedAt;
+    const snapshot = JSON.parse(JSON.stringify(state));
+    const baseRev = seenRev;
+    eventSending = true;
+    try {
+      const res = await fetch(apiUrl("/api/event"), {
+        method: "PUT",
+        headers: shopHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ baseRev, event: snapshot })
+      });
+      if (res.status === 401) {
+        dropKey();
+        return;
+      }
+      if (res.status === 400) {
+        eventRejected = true;
+        eventNote = "offline";
+        renderTopbar();
+        return;
+      }
+      if (!res.ok) throw new Error("event");
+      const saved = await res.json();
+      if (state.updatedAt !== stamp) {
+        seenRev = Number(saved.rev) || seenRev;
+        return;
+      }
+      adoptEvent(saved.event, Number(saved.rev) || 0, eventDigest(saved.event) !== eventDigest(snapshot));
+    } catch {
+      eventNote = "offline";
+      renderTopbar();
+    } finally {
+      eventSending = false;
+    }
+  }
+
+  async function pullEvent() {
+    if (!shopKey || eventSending || eventRejected) return;
+    try {
+      const res = await fetch(apiUrl("/api/event"), { headers: shopHeaders() });
+      if (res.status === 401) {
+        dropKey();
+        return;
+      }
+      if (!res.ok) return;
+      const data = await res.json();
+      const remoteRev = Number(data.rev) || 0;
+      if (!data.event) {
+        if (eventHasWork(state)) pushEvent();
+        return;
+      }
+      if (remoteRev > seenRev) {
+        adoptEvent(data.event, remoteRev, true);
+        return;
+      }
+      eventNote = "saved";
+    } catch {
+      eventNote = "offline";
+      renderTopbar();
+    }
+  }
+
+  function signupLink() {
+    if (lanLink) return lanLink;
+    if (!location.host || location.protocol === "file:") return "";
+    return `${location.origin}/signup.html`;
+  }
+
+  function formatPhone(digits) {
+    const raw = String(digits || "").replace(/\D/g, "");
+    if (raw.length !== 10) return String(digits || "");
+    return `${raw.slice(0, 3)}-${raw.slice(3, 6)}-${raw.slice(6)}`;
+  }
+
+  function contactLine(row) {
+    const bits = [];
+    if (row.phone) bits.push(formatPhone(row.phone));
+    if (row.email) bits.push(row.email);
+    if (!bits.length) return "";
+    return `<span class="contact">${escapeHtml(bits.join(" · "))}</span>`;
+  }
+
+  function waitingListHtml() {
+    if (!waiting.length) return `<li class="empty">Nobody is waiting.</li>`;
+    return waiting.map((row) => `
+      <li>
+        <span class="who-block">
+          <span>${escapeHtml(row.name)}</span>
+          ${contactLine(row)}
+        </span>
+        <span class="row-actions">
+          ${state.phase === "setup" ? `<button type="button" data-take="${escapeHtml(row.id)}">Add</button>` : `<span class="rec">Next event</span>`}
+          <button type="button" class="icon-btn" data-reset-phone="${escapeHtml(row.name)}">New phone</button>
+        </span>
+      </li>`).join("");
+  }
+
+  function contactByName(name) {
+    const key = String(name || "").toLowerCase();
+    return contacts.find((row) => String(row.name || "").toLowerCase() === key) || null;
+  }
+
+  function specialsHtml() {
+    const rows = contacts.filter((row) => row.marketing_opt_in === true);
+    if (!rows.length) return `<li class="empty">Nobody has opted in for specials.</li>`;
+    return rows.map((row) => `
+      <li>
+        <span class="who-block">
+          <span>${escapeHtml(row.name)}</span>
+          ${contactLine(row)}
+        </span>
+      </li>`).join("");
+  }
+
+  function contactsBlockHtml() {
+    return `
+      <h3>Specials list</h3>
+      <p class="lede">Only players who ticked the specials box. Everyone else stays off this list. Reply STOP or info@toxicslabstcg.com takes someone off.</p>
+      <ul class="player-list" id="contactList">${specialsHtml()}</ul>`;
+  }
+
+  function connectBoxHtml() {
+    return `
+      <section class="panel" id="connectPanel">
+        <h3>Connect this desk</h3>
+        <p class="lede">Paste the desk key one time. Players never see this key. Phone signups and the credit log then share one book, from any wifi.</p>
+        <div class="row">
+          <input id="shopKeyInput" type="password" placeholder="Desk key" autocomplete="off" />
+          <button type="button" id="saveShopKey">Connect</button>
+        </div>
+      </section>`;
+  }
+
+  function homeScreenNote() {
+    return `<p class="lede">On your phone, open this page, tap Share, then Add to Home Screen. It opens like a shop app.</p>`;
+  }
+
+  function waitingPanelHtml() {
+    if (!shopKey) return connectBoxHtml() + homeScreenNote();
+    const link = signupLink();
+    return `
+      <section class="panel" id="waitingPanel">
+        <h3>Phone signup</h3>
+        <p class="lede">Players open the link, type their name, phone, and email, and show up here. A no-show can be removed from the roster before round 1. When a game ends, the winner taps the result on that same page. It counts after the other player taps Accept. You can still change any table.</p>
+        ${homeScreenNote()}
+        <div class="field">
+          <div class="row">
+            <button type="button" class="secondary" id="copySignup" ${link ? "" : "disabled"}>Copy signup link</button>
+          </div>
+          <a class="signup-link" id="signupLinkLine" href="${escapeHtml(link)}">${escapeHtml(link)}</a>
+          <div class="qr-row">
+            <div class="qr-box" data-qr="signup"></div>
+            <div>
+              <p class="lede">Players point their camera at this code. It opens the same signup link. Hold your phone up until a card is on the counter.</p>
+              <button type="button" class="secondary" id="showQr" ${link ? "" : "disabled"}>Show big QR</button>
+            </div>
+          </div>
+        </div>
+        <h3>Waiting</h3>
+        <ul class="player-list" id="waitingList">${waitingListHtml()}</ul>
+        ${contactsBlockHtml()}
+      </section>`;
+  }
+
+  async function refreshWaiting() {
+    if (!shopKey) return;
+    const epoch = ++deskEpoch;
+    try {
+      const res = await fetch(apiUrl("/api/desk"), { headers: shopHeaders() });
+      if (epoch !== deskEpoch) return;
+      if (res.status === 401) {
+        dropKey();
+        return;
+      }
+      if (!res.ok) return;
+      const data = await res.json();
+      if (epoch !== deskEpoch) return;
+      waiting = Array.isArray(data.waiting) ? data.waiting : [];
+      contacts = Array.isArray(data.contacts) ? data.contacts : [];
+      lanLink = data.link || "";
+      const list = document.getElementById("waitingList");
+      if (list) list.innerHTML = waitingListHtml();
+      const contactList = document.getElementById("contactList");
+      if (contactList) contactList.innerHTML = specialsHtml();
+      const line = document.getElementById("signupLinkLine");
+      const shown = signupLink();
+      if (line) {
+        line.href = shown;
+        line.textContent = shown;
+        line.hidden = !shown;
+      }
+      const copy = document.getElementById("copySignup");
+      if (copy) copy.disabled = !signupLink();
+      const showQr = document.getElementById("showQr");
+      if (showQr) showQr.disabled = !signupLink();
+      paintSignupQr();
+    } catch {
+      bookNote = bookNote === "saved" ? bookNote : "offline";
+    }
+  }
+
+  async function connectDesk() {
+    if (!localStorage.getItem(SHOP_KEY_NAME) && !apiBase() && location.protocol !== "file:") {
+      try {
+        const res = await fetch("/api/local-key");
+        if (res.ok) {
+          const data = await res.json();
+          if (data.shopKey) localStorage.setItem(SHOP_KEY_NAME, data.shopKey);
+        }
+      } catch {
+        // The book on this computer still works.
+      }
+    }
+    shopKey = localStorage.getItem(SHOP_KEY_NAME) || "";
+    if (!shopKey) return;
+    await pullBook();
+    await pullEvent();
+    await refreshWaiting();
+    if (!pollStarted) {
+      pollStarted = true;
+      setInterval(() => {
+        if (!document.hidden) {
+          refreshWaiting();
+          pullEvent();
+        }
+      }, 4000);
+    }
+    render();
+  }
+
+  async function saveShopKey() {
+    const input = document.getElementById("shopKeyInput");
+    const next = (input?.value || "").trim();
+    if (!next) return;
+    shopKey = next;
+    try {
+      const res = await fetch(apiUrl("/api/desk"), { headers: shopHeaders() });
+      if (!res.ok) {
+        shopKey = "";
+        alert("That desk key did not work.");
+        return;
+      }
+      localStorage.setItem(SHOP_KEY_NAME, shopKey);
+      await pullBook();
+      await pullEvent();
+      await refreshWaiting();
+      if (!pollStarted) {
+        pollStarted = true;
+        setInterval(() => {
+          if (!document.hidden) {
+            refreshWaiting();
+            pullEvent();
+          }
+        }, 4000);
+      }
+      render();
+    } catch {
+      shopKey = "";
+      alert("Can't reach the clipboard.");
+    }
+  }
+
+  async function copySignupLink() {
+    const link = signupLink();
+    if (!link) return;
+    const button = document.getElementById("copySignup");
+    const html = `<a href="${escapeHtml(link)}">${escapeHtml(link)}</a>`;
+    let copied = false;
+    try {
+      if (navigator.clipboard?.write && window.ClipboardItem) {
+        await navigator.clipboard.write([
+          new ClipboardItem({
+            "text/plain": new Blob([link], { type: "text/plain" }),
+            "text/html": new Blob([html], { type: "text/html" })
+          })
+        ]);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+    if (!copied) {
+      try {
+        await navigator.clipboard.writeText(link);
+        copied = true;
+      } catch {
+        const area = document.createElement("textarea");
+        area.value = link;
+        document.body.appendChild(area);
+        area.select();
+        document.execCommand("copy");
+        area.remove();
+      }
+    }
+    if (button) button.textContent = "Copied";
+  }
+
+  async function takeWaiting(id) {
+    const row = waiting.find((item) => item.id === id);
+    if (!row) return;
+    deskEpoch += 1;
+    waiting = waiting.filter((item) => item.id !== id);
+    const already = state.players.some((player) => player.name.toLowerCase() === row.name.toLowerCase());
+    if (!already && state.phase === "setup") addPlayer(row.name);
+    else render();
+    try {
+      await fetch(apiUrl(`/api/waiting/${encodeURIComponent(id)}/take`), { method: "POST", headers: shopHeaders() });
+    } catch {
+      // The next check puts the name back if the clipboard still has it.
+    }
+    await refreshWaiting();
+  }
+
+  function logLede() {
+    if (!shopKey) return "This log is on this phone until you paste the desk key. Then it stays in the shop book.";
+    if (bookNote === "offline") return "The last change is still on this computer. It sends to the clipboard when the connection is back.";
+    return "Every award, spend, and void stays in this log, including after a new tournament.";
+  }
+
+  function creditLogHtml() {
+    const rows = book.entries.slice().sort((a, b) => (b.at || 0) - (a.at || 0));
+    let awarded = 0;
+    let spent = 0;
+    for (const entry of book.entries) {
+      if (entry.voided) continue;
+      if (entry.cents > 0) awarded += entry.cents;
+      if (entry.cents < 0) spent += -entry.cents;
+    }
+    const lines = rows.length ? `<ul class="history">${rows.map((entry) => {
+      const name = book.players.find((player) => player.id === entry.playerId)?.name || "Unknown";
+      const sign = entry.cents < 0 ? "−" : "+";
+      return `<li class="${entry.voided ? "void" : ""}">
+        <span><strong>${escapeHtml(name)}</strong> ${sign}${money(Math.abs(entry.cents))} <em>${escapeHtml(entry.note || entry.kind)} · ${escapeHtml(formatWhen(entry.at))}</em></span>
+        ${entry.voided ? "<span>Voided</span>" : ""}
+      </li>`;
+    }).join("")}</ul>` : `<p class="empty">No credit has been posted yet. Award the winners and the line shows up here.</p>`;
+    return `
+      <section class="panel">
+        <h3>Credit log</h3>
+        <p class="lede" id="logLede">${escapeHtml(logLede())}</p>
+        <div class="stats">
+          <div class="stat"><span>Awarded</span><b>${money(awarded)}</b></div>
+          <div class="stat"><span>Spent</span><b>${money(spent)}</b></div>
+          <div class="stat"><span>Still owed</span><b>${money(outstandingCents())}</b></div>
+          <div class="stat"><span>Lines</span><b>${rows.length}</b></div>
+        </div>
+        ${lines}
+      </section>`;
+  }
+
   function setupView() {
     const spec = bandaiFor(Math.max(state.players.length, 4));
     return `
+      ${waitingPanelHtml()}
       <section class="panel hero-panel">
         <div>
-          <p class="brand-kicker">Set sail</p>
-          <h2>Log the crew. Pair them like Bandai.</h2>
-          <p class="lede">Add names, randomize seating, then run Swiss rounds. Pairings stay random inside the same record. The event ends when one player is still undefeated. Store credit stays after the event.</p>
+          <p class="brand-kicker">${escapeHtml(brand().kicker)}</p>
+          <h2>Add the players. Pair them like Bandai.</h2>
+          <p class="lede">Add names, randomize seating, then run Swiss rounds. Pairings stay random inside the same record. Swiss rounds until only one player is still unbeaten. Store credit stays after the event.</p>
           <div class="field">
             <label for="eventName">Event name</label>
-            <input id="eventName" value="${escapeHtml(state.eventName)}" placeholder="Wednesday locals" autocomplete="off" />
+            <input id="eventName" value="${escapeHtml(eventTitle(state.eventName))}" placeholder="Wednesday locals" autocomplete="off" />
           </div>
           <div class="field">
             <label for="playerName">Add a player</label>
@@ -948,20 +1537,20 @@
             <button type="button" id="shuffle" class="sea">Randomize seating</button>
           </div>
         </div>
-        <aside class="wanted">
+        <aside class="shop-card">
           <div>
-            <small>WANTED</small>
-            <div class="stamp">Pirate King</div>
-            <small>DEAD OR ALIVE</small>
+            <small>${escapeHtml(brand().shopName)}</small>
+            <div class="stamp">Swiss</div>
+            <small>Swiss</small>
           </div>
-          <p>Round 1 is random. After that, same records sit together. When only one pirate still has all wins, Swiss ends and standings lock.</p>
-          <div class="bounty">SWISS · END AT 1 UNDEFEATED</div>
+          <p>Swiss rounds until only one player is still unbeaten. Round 1 is random. After that, same records sit together.</p>
+          <div class="bounty">${escapeHtml((brand().host || "LOCALS").toUpperCase())}</div>
         </aside>
       </section>
       <section class="panel layout">
         <div>
           <h3>Roster</h3>
-          <p class="lede">Need 4 or more to start. A balance next to a name is credit already in the book.</p>
+          <p class="lede">Need 4 or more to start. Remove a no-show before round 1. A balance next to a name is credit already in the book.</p>
           <div class="actions">
             <button type="button" id="start" ${state.players.length < 4 ? "disabled" : ""}>Start tournament</button>
             <button type="button" id="clear" class="danger secondary">Clear roster</button>
@@ -970,23 +1559,48 @@
         <ol class="player-list">
           ${state.players.length ? state.players.map((p, i) => `
             <li>
-              <span><span class="tag">${String(i + 1).padStart(2, "0")}</span> ${escapeHtml(p.name)} ${creditLabel(p.bookId)}</span>
-              <button type="button" class="icon-btn" data-remove="${p.id}">Remove</button>
-            </li>`).join("") : `<li class="empty">No pirates yet.</li>`}
+              <span class="who-block"><span><span class="tag">${String(i + 1).padStart(2, "0")}</span> ${escapeHtml(p.name)} ${creditLabel(p.bookId)}</span>${contactLine(contactByName(p.name) || {})}</span>
+              <span class="row-actions">
+                <button type="button" class="icon-btn" data-reset-phone="${escapeHtml(p.name)}">New phone</button>
+                <button type="button" class="icon-btn" data-remove="${p.id}">Remove</button>
+              </span>
+            </li>`).join("") : `<li class="empty">No players yet.</li>`}
         </ol>
       </section>
       <div class="stats">
         <div class="stat"><span>Players</span><b>${state.players.length}</b></div>
-        <div class="stat"><span>Expected rounds</span><b>${spec.swiss}</b></div>
-        <div class="stat"><span>Ends at</span><b>1–0</b></div>
+        ${state.players.length >= 4 ? `<div class="stat"><span>Expected rounds</span><b>${spec.swiss}</b></div>` : ""}
         <div class="stat"><span>Format</span><b>BO1</b></div>
       </div>
       <section class="panel">
         <h3>Store credit for this event</h3>
-        <p class="lede">Dollars, not the wanted poster. You can change this after the final table. Credit posts only when you tap Award. Per-win credit counts a bye as a win.</p>
+        <p class="lede">These are the real dollars. You can change this after the final table. Credit posts only when you tap Award. Per-win credit counts a bye as a win.</p>
         ${prizeEditorHtml()}
       </section>
     `;
+  }
+
+  function claimWords(person, claim, side) {
+    if (!claim) return "";
+    if (claim.result === "draw") return `${escapeHtml(person.name)} says it was a draw.`;
+    if (claim.result === side) return `${escapeHtml(person.name)} says they won.`;
+    return `${escapeHtml(person.name)} says they lost.`;
+  }
+
+  function reportNote(match) {
+    if (!match || match.bye) return "";
+    const a = playerById(match.a);
+    const b = match.b ? playerById(match.b) : null;
+    if (!a || !b) return "";
+    const ca = match.claims && match.claims.a;
+    const cb = match.claims && match.claims.b;
+    if (match.dispute || (ca && cb && ca.result !== cb.result)) {
+      return `<p class="report-note">They disagree. Set the result here.</p>`;
+    }
+    if (ca && !cb) return `<p class="report-note">${claimWords(a, ca, "a")} Waiting for ${escapeHtml(b.name)}.</p>`;
+    if (cb && !ca) return `<p class="report-note">${claimWords(b, cb, "b")} Waiting for ${escapeHtml(a.name)}.</p>`;
+    if (match.resultBy === "players" && match.result) return `<p class="report-note">Both players agreed.</p>`;
+    return "";
   }
 
   function pairingsView() {
@@ -1024,6 +1638,7 @@
             <div class="head"><span>Table ${m.table}</span><span>Swiss</span></div>
             ${seat("a", a)}
             ${seat("b", b)}
+            ${reportNote(m)}
             ${live ? `<div class="match-tools">
               <button type="button" class="secondary" data-win="${m.id}:draw">Draw</button>
               <button type="button" class="secondary" data-clear="${m.id}">Clear</button>
@@ -1080,7 +1695,10 @@
           ${state.players.map((p, i) => `
             <li class="${p.dropped ? "dropped" : ""}">
               <span><span class="tag">${String(i + 1).padStart(2, "0")}</span> ${escapeHtml(p.name)} · ${recordOf(p)} ${creditLabel(p.bookId)}</span>
-              <button type="button" class="icon-btn" data-drop="${p.id}">${p.dropped ? "Undrop" : "Drop"}</button>
+              <span class="row-actions">
+                <button type="button" class="icon-btn" data-reset-phone="${escapeHtml(p.name)}">New phone</button>
+                <button type="button" class="icon-btn" data-drop="${p.id}">${p.dropped ? "Undrop" : "Drop"}</button>
+              </span>
             </li>
           `).join("")}
         </ol>
@@ -1090,21 +1708,27 @@
 
   function completeView() {
     const champ = playerById(state.championId);
+    const shop = brand();
+    const flavor = (((champ?.wins || 0) + 1) * 100000000).toLocaleString();
     return `
       <section class="poster">
-        <div class="dead">WANTED · DEAD OR ALIVE</div>
+        <div class="dead">${escapeHtml(shop.shopName)} · Champion</div>
         <h2>${escapeHtml(champ?.name || "Champion")}</h2>
-        <div class="face"></div>
-        <p>Champion of ${escapeHtml(state.eventName)}</p>
-        <div class="bounty">฿ ${(((champ?.wins || 0) + 1) * 100000000).toLocaleString()}</div>
+        <div class="slab" aria-hidden="true"></div>
+        <p>Champion of ${escapeHtml(eventTitle(state.eventName))}</p>
+        ${shop.host ? `<p class="poster-host">${escapeHtml(shop.host)}</p>` : ""}
+        <div class="bounty">Flavor bounty ${flavor}</div>
       </section>
       <section class="panel" id="payoutPanel">
         <h3>Award store credit</h3>
-        <p class="lede">The wanted bounty is flavor. These dollars go into the book. Dropped players skip placement prizes and still earn per-win credit.</p>
+        <p class="lede">The number on the card is just for show. These dollars go into the book. Dropped players skip placement prizes and still earn per-win credit.</p>
         ${prizeEditorHtml()}
         <div id="payoutPreview">${payoutPreviewHtml()}</div>
       </section>
       ${standingsView()}
+      <section class="panel">
+        ${contactsBlockHtml()}
+      </section>
       <div class="actions no-print">
         <button type="button" id="newEvent" class="danger">New tournament</button>
       </div>
@@ -1120,7 +1744,7 @@
       <div class="toolbar">
         <div>
           <h2>${escapeHtml(round ? round.name : "Tournament")}</h2>
-          <p class="lede">${clean.length} undefeated · Swiss ends at 1 · wins 3 · draws 1</p>
+          <p class="lede">${clean.length} still unbeaten · Swiss rounds until only one player is still unbeaten · wins 3 · draws 1</p>
         </div>
         <div class="actions">
           <div class="timer" id="clock">${timer.remaining ? formatTime(timer.remaining) : "Untimed"}</div>
@@ -1230,7 +1854,7 @@
       <div class="toolbar">
         <div>
           <h2>Store credit</h2>
-          <p class="lede">${money(owed)} outstanding. This book stays on this device when you start a new tournament. Save the file to open the same book on a phone.</p>
+          <p class="lede">${money(owed)} still owed. The credit log below is the record of every dollar.</p>
         </div>
         <div class="actions">
           <button type="button" id="exportBook">Save book file</button>
@@ -1253,6 +1877,8 @@
         ${creditSheetHtml()}
         <div id="creditList" class="credit-list">${creditListHtml()}</div>
       </section>
+      ${shopKey ? "" : connectBoxHtml()}
+      ${creditLogHtml()}
       ${eventsHtml()}
     `;
   }
@@ -1269,6 +1895,7 @@
     const y = window.scrollY;
     renderTopbar();
     document.getElementById("app").innerHTML = viewHtml();
+    paintSignupQr();
     if (refocus) {
       const el = document.getElementById(refocus);
       refocus = null;
@@ -1289,7 +1916,7 @@
     document.body.addEventListener("input", (e) => {
       const t = e.target;
       if (t.id === "eventName") {
-        state.eventName = t.value.trim() || "Grand Line Cup";
+        state.eventName = t.value.trim() || brand().eventName;
         saveEvent();
         renderTopbar();
         return;
@@ -1336,7 +1963,7 @@
       try {
         importBook(JSON.parse(await file.text()));
       } catch {
-        alert("That file isn't a Grand Line book.");
+        alert("That file isn't a credit book.");
       }
     });
 
@@ -1349,6 +1976,10 @@
         e.preventDefault();
         document.getElementById("addBookPlayer")?.click();
       }
+      if (e.target.id === "shopKeyInput" && e.key === "Enter") {
+        e.preventDefault();
+        saveShopKey();
+      }
     });
 
     document.body.addEventListener("click", (e) => {
@@ -1357,6 +1988,33 @@
       if (t.dataset.screen) {
         screen = t.dataset.screen;
         render();
+        return;
+      }
+      if (t.id === "saveShopKey") {
+        saveShopKey();
+        return;
+      }
+      if (t.id === "copySignup") {
+        copySignupLink();
+        return;
+      }
+      if (t.id === "showQr") {
+        const big = document.getElementById("qrBig");
+        const url = signupLink();
+        if (big) big.innerHTML = url ? qrSvg(url) : "";
+        const title = document.getElementById("qrTitle");
+        if (title) title.textContent = brand().eventName;
+        const overlay = document.getElementById("qrOverlay");
+        if (overlay) overlay.hidden = false;
+        return;
+      }
+      if (t.id === "hideQr") {
+        const overlay = document.getElementById("qrOverlay");
+        if (overlay) overlay.hidden = true;
+        return;
+      }
+      if (t.dataset.take) {
+        takeWaiting(t.dataset.take);
         return;
       }
       if (t.id === "addPlayer") {
@@ -1438,6 +2096,10 @@
         dropPlayer(t.dataset.drop);
         return;
       }
+      if (t.dataset.resetPhone) {
+        resetPhone(t.dataset.resetPhone);
+        return;
+      }
       if (t.dataset.win) {
         const [id, result] = t.dataset.win.split(":");
         setResult(id, result);
@@ -1446,9 +2108,12 @@
       if (t.dataset.clear) {
         const found = findMatch(t.dataset.clear);
         if (found?.match.result && !found.match.bye) {
-          applyMatchToPlayers(found.match, true);
           found.match.result = null;
-          recomputeOmw();
+          found.match.resultAt = Date.now();
+          found.match.resultBy = null;
+          found.match.claims = { a: null, b: null };
+          found.match.dispute = false;
+          rebuildRecords();
           saveEvent();
           render();
         }
@@ -1539,4 +2204,5 @@
   load();
   bindOnce();
   render();
+  connectDesk();
 })();

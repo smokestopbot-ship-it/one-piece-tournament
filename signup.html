@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#09090b" />
+  <title>Join Toxic Gauntlet</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Oswald:wght@500;600&family=DM+Sans:opsz,wght@9..40,400;9..40,600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/css/styles.css?v=11" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='12' fill='%2309090b'/><rect x='16' y='8' width='32' height='48' rx='4' fill='%2316161a' stroke='%23e2b657' stroke-width='2'/><rect x='22' y='16' width='20' height='14' rx='2' fill='%237a3cff'/></svg>" />
+</head>
+<body data-page="signup">
+  <div class="waves" aria-hidden="true"></div>
+  <header class="topbar">
+    <div class="brand">
+      <img class="brand-logo" src="/img/logo.jpg" width="64" height="64" alt="Toxic Slabs" />
+      <div>
+        <p class="brand-kicker" id="brandKicker">Wednesday locals</p>
+        <h1 id="brandTitle">Toxic Gauntlet</h1>
+        <a class="brand-shop" id="brandShop" href="https://toxicslabstcg.com">toxicslabstcg.com</a>
+      </div>
+    </div>
+  </header>
+  <main class="signup-main">
+    <section class="panel" id="signupPanel">
+      <h2>Put your name on the list</h2>
+      <p class="lede" id="joinLede">Add your name, phone, and email. Tell the counter you're here. When your game ends, mark the result on this page. It counts after the other player taps Accept.</p>
+      <form id="signupForm">
+        <div class="field">
+          <label for="playerName">Your name</label>
+          <input id="playerName" name="name" autocomplete="name" autocapitalize="words" maxlength="40" required />
+        </div>
+        <div class="field">
+          <label for="playerPhone">Phone number</label>
+          <input id="playerPhone" name="phone" type="tel" inputmode="tel" autocomplete="tel" maxlength="20" required />
+        </div>
+        <div class="field">
+          <label for="playerEmail">Email</label>
+          <input id="playerEmail" name="email" type="email" autocomplete="email" maxlength="80" required />
+        </div>
+        <label class="opt-in">
+          <input id="marketingOptIn" name="marketing_opt_in" type="checkbox" />
+          <span>Text and email me Toxic Slabs specials and exclusive prices. Msg &amp; data rates may apply. Reply STOP to opt out anytime.</span>
+        </label>
+        <div class="actions">
+          <button type="submit" id="join">Join the list</button>
+        </div>
+        <p id="signupError" class="error" role="status"></p>
+        <a class="privacy-link" href="/privacy">Privacy</a>
+      </form>
+    </section>
+    <section class="panel" id="tablePanel" hidden>
+      <h2 id="tableTitle">Your table</h2>
+      <p class="lede" id="tableLede"></p>
+      <p class="report-note" id="tableNote"></p>
+      <div class="actions" id="tableActions"></div>
+      <p id="tableError" class="error" role="status"></p>
+    </section>
+  </main>
+  <script src="/js/config.js?v=9"></script>
+  <script>
+    const TOKEN_KEY = "grand-line-player";
+    const CONTACT_KEY = "grand-line-contact";
+    const form = document.getElementById("signupForm");
+    const error = document.getElementById("signupError");
+    const joinPanel = document.getElementById("signupPanel");
+    const tablePanel = document.getElementById("tablePanel");
+    let reporting = false;
+    let poll = 0;
+
+    function apiBase() {
+      return String(window.GRAND_LINE_API || "").replace(/\/$/, "");
+    }
+
+    function loadToken() {
+      try { return localStorage.getItem(TOKEN_KEY) || ""; }
+      catch { return ""; }
+    }
+
+    function saveToken(token) {
+      localStorage.setItem(TOKEN_KEY, token);
+    }
+
+    function clearToken() {
+      localStorage.removeItem(TOKEN_KEY);
+    }
+
+    const JOIN_LEDE = "Add your name, phone, and email. Tell the counter you're here. When your game ends, mark the result on this page. It counts after the other player taps Accept.";
+
+    function phoneDigits(value) {
+      let digits = String(value || "").replace(/\D/g, "");
+      if (digits.length === 11 && digits.charAt(0) === "1") digits = digits.slice(1);
+      return digits;
+    }
+
+    function loadContact() {
+      try {
+        const raw = JSON.parse(localStorage.getItem(CONTACT_KEY) || "{}");
+        return {
+          phone: typeof raw.phone === "string" ? raw.phone : "",
+          email: typeof raw.email === "string" ? raw.email : ""
+        };
+      } catch {
+        return { phone: "", email: "" };
+      }
+    }
+
+    function saveContact(phone, email) {
+      localStorage.setItem(CONTACT_KEY, JSON.stringify({ phone, email }));
+    }
+
+    function prefillContact() {
+      const saved = loadContact();
+      const phoneInput = document.getElementById("playerPhone");
+      const emailInput = document.getElementById("playerEmail");
+      if (phoneInput && !phoneInput.value && saved.phone) phoneInput.value = saved.phone;
+      if (emailInput && !emailInput.value && saved.email) emailInput.value = saved.email;
+    }
+
+    function showJoin(message) {
+      joinPanel.hidden = false;
+      tablePanel.hidden = true;
+      error.textContent = message || "";
+      const lede = document.getElementById("joinLede");
+      if (lede) lede.textContent = JOIN_LEDE;
+      prefillContact();
+      const button = document.getElementById("join");
+      if (button) button.disabled = false;
+    }
+
+    function showIdle(name) {
+      joinPanel.hidden = false;
+      tablePanel.hidden = true;
+      error.textContent = "";
+      const lede = document.getElementById("joinLede");
+      if (lede) lede.textContent = "This event is over. Put your name in again for the next one.";
+      const nameInput = document.getElementById("playerName");
+      if (nameInput && name && !nameInput.value) nameInput.value = name;
+      prefillContact();
+      const button = document.getElementById("join");
+      if (button) button.disabled = false;
+    }
+
+    function sayClaim(who, claim) {
+      if (claim === "win") return `${who} says they won.`;
+      if (claim === "draw") return `${who} says it was a draw.`;
+      if (claim === "loss") return `${who} says they lost.`;
+      return "";
+    }
+
+    function renderTable(data) {
+      joinPanel.hidden = true;
+      tablePanel.hidden = false;
+      const title = document.getElementById("tableTitle");
+      const lede = document.getElementById("tableLede");
+      const note = document.getElementById("tableNote");
+      const actions = document.getElementById("tableActions");
+      document.getElementById("tableError").textContent = "";
+      const you = data.you || data.name || "You";
+      const opponent = data.opponent || "the other player";
+      if (data.status === "waiting") {
+        title.textContent = "You're on the list";
+        lede.textContent = "The counter can see your name. Tell them you're here. Your table shows up on this page.";
+        note.textContent = "";
+        actions.innerHTML = "";
+        return;
+      }
+      if (data.status === "soon" || data.status === "idle") {
+        title.textContent = "You're in";
+        lede.textContent = "Wait here. Your table shows up when the round starts.";
+        note.textContent = "";
+        actions.innerHTML = "";
+        return;
+      }
+      if (data.status === "out") {
+        title.textContent = "You're out this round";
+        lede.textContent = "The counter marked you out. Ask them if that's wrong.";
+        note.textContent = "";
+        actions.innerHTML = "";
+        return;
+      }
+      if (data.status === "bye") {
+        title.textContent = data.roundName || "Bye";
+        lede.textContent = "You have a bye this round. You get the win. Sit tight.";
+        note.textContent = "";
+        actions.innerHTML = "";
+        return;
+      }
+      title.textContent = data.table ? `Table ${data.table}` : (data.roundName || "Your table");
+      lede.textContent = `${you} vs ${opponent}`;
+      if (data.dispute) {
+        note.textContent = "You don't agree. Both of you go to the counter.";
+      } else if (data.locked && data.official === "win") {
+        note.textContent = data.status === "done" ? "You won." : "The result is in. You won.";
+      } else if (data.locked && data.official === "loss") {
+        note.textContent = data.status === "done" ? "You lost." : "The result is in. You lost.";
+      } else if (data.locked && data.official === "draw") {
+        note.textContent = "The result is in. It was a draw.";
+      } else if (data.yourClaim && !data.theirClaim) {
+        const mine = data.yourClaim === "win"
+          ? "You said you won."
+          : data.yourClaim === "draw"
+            ? "You said it was a draw."
+            : "You said you lost.";
+        note.textContent = `${mine} Waiting for ${opponent}.`;
+      } else if (data.theirClaim && !data.yourClaim) {
+        note.textContent = `${sayClaim(opponent, data.theirClaim)} Tap Accept if that's right.`;
+      } else {
+        note.textContent = "When the game is over, the winner taps I won. The other player taps Accept.";
+      }
+      if (data.locked || data.dispute || data.status === "done") {
+        actions.innerHTML = "";
+        return;
+      }
+      const accept = data.theirClaim
+        ? `<button type="button" id="reportAccept">Accept</button><button type="button" class="secondary" id="reportWrong">That's wrong</button>`
+        : "";
+      actions.innerHTML = `
+        <button type="button" id="reportWin">I won</button>
+        <button type="button" class="secondary" id="reportDraw">Draw</button>
+        ${accept}`;
+      document.getElementById("reportWin").addEventListener("click", () => sendReport("win"));
+      document.getElementById("reportDraw").addEventListener("click", () => sendReport("draw"));
+      if (data.theirClaim) {
+        document.getElementById("reportAccept").addEventListener("click", () => sendReport("accept"));
+        document.getElementById("reportWrong").addEventListener("click", () => sendReport("wrong"));
+      }
+    }
+
+    async function loadTable() {
+      const token = loadToken();
+      if (!token) {
+        showJoin();
+        return;
+      }
+      try {
+        const res = await fetch(`${apiBase()}/api/table`, {
+          headers: { Authorization: `Player ${token}` }
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 401) {
+          clearToken();
+          showJoin();
+          return;
+        }
+        if (!res.ok) {
+          showJoin(data.error || "Can't reach the shop. Check your connection.");
+          return;
+        }
+        if (data.status === "idle") {
+          const button = document.getElementById("join");
+          if (button && button.disabled) return;
+          showIdle(data.name);
+          return;
+        }
+        renderTable(data);
+      } catch {
+        if (tablePanel.hidden) showJoin("Can't reach the shop. Check your connection.");
+        else document.getElementById("tableError").textContent = "Can't reach the shop. Check your connection.";
+      }
+    }
+
+    async function sendReport(action) {
+      if (reporting) return;
+      const token = loadToken();
+      if (!token) {
+        showJoin();
+        return;
+      }
+      reporting = true;
+      document.getElementById("tableError").textContent = "";
+      try {
+        const res = await fetch(`${apiBase()}/api/report`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Player ${token}`
+          },
+          body: JSON.stringify({ action })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 401) {
+          clearToken();
+          showJoin();
+          return;
+        }
+        if (!res.ok) {
+          document.getElementById("tableError").textContent = data.error || "That report did not go through.";
+          return;
+        }
+        renderTable(data);
+      } catch {
+        document.getElementById("tableError").textContent = "Can't reach the shop. Check your connection.";
+      } finally {
+        reporting = false;
+      }
+    }
+
+    function startPoll() {
+      if (poll) return;
+      poll = setInterval(() => {
+        if (!document.hidden && !reporting && loadToken()) loadTable();
+      }, 4000);
+    }
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      error.textContent = "";
+      const button = document.getElementById("join");
+      button.disabled = true;
+      const phone = document.getElementById("playerPhone").value;
+      const email = document.getElementById("playerEmail").value.trim();
+      if (phoneDigits(phone).length !== 10) {
+        error.textContent = "Type a phone number with 10 digits.";
+        button.disabled = false;
+        return;
+      }
+      if (email.length < 6 || !email.includes("@")) {
+        error.textContent = "Type an email address.";
+        button.disabled = false;
+        return;
+      }
+      try {
+        const headers = { "Content-Type": "application/json" };
+        const token = loadToken();
+        if (token) headers.Authorization = `Player ${token}`;
+        const res = await fetch(`${apiBase()}/api/player`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            name: document.getElementById("playerName").value,
+            phone,
+            email,
+            marketing_opt_in: document.getElementById("marketingOptIn").checked === true
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          error.textContent = data.error || "The list did not get your name. Tell the counter.";
+          button.disabled = false;
+          return;
+        }
+        saveContact(phone, email);
+        if (data.token) saveToken(data.token);
+        await loadTable();
+      } catch {
+        error.textContent = "Can't reach the shop list. Check your connection and try again.";
+        button.disabled = false;
+      }
+    });
+
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) loadTable();
+    });
+    window.addEventListener("pageshow", () => loadTable());
+    startPoll();
+    loadTable();
+  </script>
+  <!-- Toxic Slabs in 2gether: name Toxic Slabs, site toxicslabstcg.com, assistant Robin.
+       The stored slug is smoke-stop-miami. That row is this shop. -->
+  <script src="https://api.2getherai.com/widget.js?org=smoke-stop-miami" async></script>
+</body>
+</html>
